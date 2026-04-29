@@ -1,70 +1,42 @@
-import express from "express";
-import fetch from "node-fetch";
-import { execFile } from "child_process";
-import { promisify } from "util";
-import path from "path";
-import { fileURLToPath } from "url";
+import { execSync } from "child_process";
+import { platform } from "os";
+import { existsSync, chmodSync, mkdirSync } from "fs";
+import { join } from "path";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const execFileAsync = promisify(execFile);
-const app = express();
-const port = process.env.PORT || 3000;
+const BIN_DIR = "./bin";
+const isWin = platform() === "win32";
+const fileName = isWin ? "yt-dlp.exe" : "yt-dlp";
+const outputPath = join(BIN_DIR, fileName);
 
-// yt-dlpのパス（Render環境に合わせて適宜調整。通常は./bin/yt-dlpに配置）
-const YT_DLP_PATH = "./bin/yt-dlp" + (process.platform === "win32" ? ".exe" : "");
+const urlMap = {
+  win32: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+  linux: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp",
+  darwin: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos" // macOS用
+};
 
-app.use(express.static("public"));
+// ディレクトリ作成
+if (!existsSync(BIN_DIR)) {
+  mkdirSync(BIN_DIR, { recursive: true });
+}
 
-// API: 指定したIDの全ストリーム情報を取得
-app.get("/api/stream/:id", async (req, res) => {
-    const { id } = req.params;
-    if (!/^[\w-]{11}$/.test(id)) return res.status(400).json({ error: "Invalid ID" });
+if (!existsSync(outputPath)) {
+  console.log("📥 Downloading yt-dlp for " + platform() + "...");
 
-    const args = [
-        "-J",
-        "--skip-download",
-        "--no-progress",
-        "--proxy", "http://ytproxy-siawaseok.duckdns.org:3007",
-        `https://www.youtube.com/watch?v=${id}`
-    ];
+  const downloadUrl = urlMap[platform()] || urlMap["linux"];
+  
+  try {
+    execSync(`curl -L "${downloadUrl}" -o "${outputPath}"`, { stdio: "inherit" });
 
-    try {
-        const { stdout } = await execFileAsync(YT_DLP_PATH, args, { maxBuffer: 10 * 1024 * 1024 });
-        const data = JSON.parse(stdout);
-
-        const result = {
-            title: data.title,
-            thumbnail: data.thumbnail,
-            streams: { hls: [], mixed: [], videoOnly: [], audioOnly: [] }
-        };
-
-        data.formats.forEach(f => {
-            if (!f.url) return;
-            const info = {
-                url: f.url,
-                resolution: f.resolution || (f.height ? `${f.height}p` : "audio"),
-                ext: f.ext,
-                mime: f.mimeType,
-                itag: f.itag
-            };
-
-            if (f.url.includes(".m3u8")) {
-                info.proxyUrl = `https://proxy-siawaseok.duckdns.org/proxy/m3u8?url=${encodeURIComponent(f.url)}`;
-                result.streams.hls.push(info);
-            } else if (f.vcodec !== "none" && f.acodec !== "none") {
-                result.streams.mixed.push(info);
-            } else if (f.vcodec !== "none") {
-                result.streams.videoOnly.push(info);
-            } else {
-                if (f.url.includes("lang=") && !f.url.includes("lang=ja")) return;
-                result.streams.audioOnly.push(info);
-            }
-        });
-
-        res.json(result);
-    } catch (err) {
-        res.status(500).json({ error: "yt-dlp execution failed", details: err.message });
+    if (!isWin) {
+      chmodSync(outputPath, 0o755);
+      console.log("🔓 Executable permission granted.");
     }
-});
 
-app.listen(port, () => console.log(`Server running at http://localhost:${port}`));
+    console.log("✅ yt-dlp installed at:", outputPath);
+  } catch (err) {
+    console.error("❌ Download failed:", err.message);
+    process.exit(1);
+  }
+} else {
+  console.log("✨ yt-dlp already exists:", outputPath);
+}
